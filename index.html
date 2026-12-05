@@ -31,7 +31,6 @@
       padding: 8px 16px; border-radius: 999px; font-weight: 800;
       cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(34,197,94,0.3);
     }
-    .pin-btn:hover { background: #4ade80; }
     .search-wrapper { position: relative; margin-bottom: 14px; }
     .add-row { display: flex; gap: 6px; }
     input {
@@ -75,7 +74,6 @@
       background: none; border: none; color: #64748b;
       cursor: pointer; font-size: 15px; padding: 2px 6px;
     }
-    .del-btn:hover { color: #ef4444; }
     .status-bar {
       margin-top: 12px; font-size: 11px; color: #64748b;
       display: flex; justify-content: space-between;
@@ -92,7 +90,7 @@
 
   <div class="search-wrapper">
     <div class="add-row">
-      <input type="text" id="symInput" placeholder="Stock likhein (e.g. ENTE, TATA, REL)" oninput="instantSearch(this.value)" onkeyup="if(event.key==='Enter') addStock()" autocomplete="off" />
+      <input type="text" id="symInput" placeholder="Stock naam likhein (e.g. ENTERO, DMART)" oninput="searchStocks(this.value)" onkeyup="if(event.key==='Enter') addStock()" autocomplete="off" />
       <input type="text" id="shortInput" placeholder="Short Name" maxlength="7" onkeyup="if(event.key==='Enter') addStock()" />
       <button class="add-btn" onclick="addStock()">Add</button>
     </div>
@@ -102,100 +100,52 @@
   <div class="list" id="watchlistContainer"></div>
 
   <div class="status-bar">
-    <span id="dbStatus">Loading NSE list...</span>
+    <span>⚡ Personal Cloud Feed</span>
     <span id="lastTick">5s Auto-Refresh</span>
   </div>
 </div>
 
 <script>
-  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v4')) || [
+  // YAHAN APNA GOOGLE APPS SCRIPT WEB APP URL PASTE KAREIN:
+  const API_URL = "https://script.google.com/macros/s/AKfycbxnsQNVUieUruECG0urScpceBbenyqxYKV3KF06LmCoXI5-mtw6mr_Q8y9hns2E1x37/exec";
+
+  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v5')) || [
     { sym: 'DMART', short: 'DMART' },
     { sym: 'PNCINFRA', short: 'PNC' },
     { sym: 'ENTERO', short: 'ENTERO' }
   ];
   let livePrices = {};
   let pipWin = null;
-  let nseDirectory = []; // Instant local search ke liye
+  let searchTimer = null;
 
   function saveStocks() {
-    localStorage.setItem('pin_stocks_v4', JSON.stringify(stocks));
+    localStorage.setItem('pin_stocks_v5', JSON.stringify(stocks));
   }
 
-  // Parallel Proxy Race: Jo proxy sabse pehle (0.4s me) jawab dega uska data lega
-  async function fastFetchJson(targetUrl) {
-    const bustUrl = targetUrl + (targetUrl.includes('?') ? '&' : '?') + `_t=${Date.now()}`;
-    const urls = [
-      `https://api.allorigins.win/raw?url=${encodeURIComponent(bustUrl)}`,
-      `https://corsproxy.io/?${encodeURIComponent(bustUrl)}`,
-      `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(bustUrl)}`
-    ];
-    return Promise.any(
-      urls.map(u => fetch(u).then(r => {
-        if (!r.ok) throw new Error('Bad status');
-        return r.json();
-      }))
-    );
-  }
-
-  // Page khulte hi NSE ke saare 2000+ stocks ki master list download kar lega (0ms search ke liye)
-  async function loadNseMasterList() {
-    const cached = localStorage.getItem('nse_master_cache');
-    if (cached) {
-      nseDirectory = JSON.parse(cached);
-      document.getElementById('dbStatus').textContent = `✓ ${nseDirectory.length} NSE Stocks Ready`;
-    }
-    try {
-      const csvUrl = 'https://archives.nseindia.com/content/equities/EQUITY_L.csv';
-      const proxyCsv = `https://api.allorigins.win/raw?url=${encodeURIComponent(csvUrl)}`;
-      const res = await fetch(proxyCsv);
-      const text = await res.text();
-      const lines = text.split('\n').slice(1);
-      const parsed = [];
-      for (const line of lines) {
-        const cols = line.split(',');
-        if (cols.length >= 2 && cols[0].trim()) {
-          parsed.push({ sym: cols[0].trim(), name: cols[1].replace(/"/g, '').trim() });
-        }
-      }
-      if (parsed.length > 500) {
-        nseDirectory = parsed;
-        localStorage.setItem('nse_master_cache', JSON.stringify(parsed));
-        document.getElementById('dbStatus').textContent = `✓ ${parsed.length} NSE Stocks Ready`;
-      }
-    } catch (e) {
-      if (nseDirectory.length === 0) {
-        document.getElementById('dbStatus').textContent = 'Direct Symbol Mode Ready';
-      }
-    }
-  }
-
-  // 0.01 Second Instant Search (Bina kisi internet wait ke!)
-  function instantSearch(query) {
+  function searchStocks(query) {
+    clearTimeout(searchTimer);
     const sugBox = document.getElementById('sugBox');
-    const q = query.trim().toUpperCase();
-    if (q.length < 2) {
+    if (query.trim().length < 2) {
       sugBox.style.display = 'none';
       return;
     }
-
-    if (nseDirectory.length > 0) {
-      const matches = nseDirectory
-        .filter(item => item.sym.startsWith(q) || item.sym.includes(q) || item.name.toUpperCase().includes(q))
-        .sort((a, b) => (a.sym.startsWith(q) ? -1 : 1))
-        .slice(0, 12);
-
-      if (matches.length > 0) {
-        sugBox.innerHTML = matches.map(m => `
-          <div class="sug-item" onclick="selectStock('${m.sym}')">
-            <span class="sug-sym">${m.sym}</span>
-            <span class="sug-name">${m.name}</span>
-          </div>
-        `).join('');
+    searchTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`${API_URL}?action=search&q=${encodeURIComponent(query)}`);
+        const data = await res.json();
+        const nse = (data.quotes || []).filter(q => q.symbol && q.symbol.endsWith('.NS'));
+        if (!nse.length) { sugBox.style.display = 'none'; return; }
+        sugBox.innerHTML = nse.map(q => {
+          const sym = q.symbol.replace('.NS', '');
+          const name = (q.shortname || q.longname || sym).replace(/'/g, "");
+          return `<div class="sug-item" onclick="selectStock('${sym}')">
+            <span class="sug-sym">${sym}</span>
+            <span class="sug-name">${name}</span>
+          </div>`;
+        }).join('');
         sugBox.style.display = 'block';
-        return;
-      }
-    }
-    sugBox.style.display = 'none';
+      } catch (e) {}
+    }, 200);
   }
 
   function selectStock(sym) {
@@ -218,8 +168,8 @@
       symEl.value = '';
       shortEl.value = '';
       document.getElementById('sugBox').style.display = 'none';
-      renderAll(); // Turant list me dikhaye
-      fetchStock(sym).then(renderAll); // Sirf naye stock ka price turant laye
+      renderAll();
+      refreshAll();
     }
   }
 
@@ -229,29 +179,17 @@
     renderAll();
   }
 
-  async function fetchStock(sym) {
-    try {
-      const ticker = sym.includes('-') || sym.includes('=') ? sym : `${sym}.NS`;
-      const target = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&range=1d`;
-      const json = await fastFetchJson(target);
-      const meta = json.chart.result[0].meta;
-      const price = meta.regularMarketPrice;
-      const prev = meta.chartPreviousClose || meta.previousClose;
-      const pct = ((price - prev) / prev) * 100;
-      livePrices[sym] = { price, pct };
-    } catch (err) {
-      if (!livePrices[sym]) livePrices[sym] = { price: null, pct: 0 };
-    }
-  }
-
   async function refreshAll() {
-    const dot = document.getElementById('pulseDot');
-    if (dot) dot.style.opacity = '0.3';
-    await Promise.all(stocks.map(s => fetchStock(s.sym)));
-    if (dot) dot.style.opacity = '1';
-    const now = new Date().toLocaleTimeString('en-IN', { hour12: false });
-    document.getElementById('lastTick').textContent = `Updated: ${now}`;
-    renderAll();
+    if (!stocks.length || API_URL === "YOUR_GOOGLE_SCRIPT_URL") return;
+    try {
+      const symsParam = stocks.map(s => s.sym).join(',');
+      const res = await fetch(`${API_URL}?action=price&syms=${encodeURIComponent(symsParam)}`);
+      const data = await res.json();
+      Object.assign(livePrices, data);
+      const now = new Date().toLocaleTimeString('en-IN', { hour12: false });
+      document.getElementById('lastTick').textContent = `Updated: ${now}`;
+      renderAll();
+    } catch (e) {}
   }
 
   function renderAll() {
@@ -341,9 +279,8 @@
     }
   });
 
-  loadNseMasterList();
   refreshAll();
-  setInterval(refreshAll, 5000); // Har 5 second me live refresh
+  setInterval(refreshAll, 5000);
 </script>
 </body>
 </html>
