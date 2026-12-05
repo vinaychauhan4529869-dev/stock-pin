@@ -46,7 +46,7 @@
     .suggestions {
       position: absolute; top: 44px; left: 0; right: 0;
       background: #0f172a; border: 1px solid #475569;
-      border-radius: 8px; max-height: 210px; overflow-y: auto;
+      border-radius: 8px; max-height: 220px; overflow-y: auto;
       z-index: 100; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.7);
     }
     .sug-item {
@@ -90,7 +90,7 @@
 
   <div class="search-wrapper">
     <div class="add-row">
-      <input type="text" id="symInput" placeholder="Stock naam likhein (e.g. ENTERO, DMART)" oninput="searchStocks(this.value)" onkeyup="if(event.key==='Enter') addStock()" autocomplete="off" />
+      <input type="text" id="symInput" placeholder="Stock naam ya symbol likhein (e.g. AVENU, DMART)" oninput="instantSearch(this.value)" onkeyup="if(event.key==='Enter') addStock()" autocomplete="off" />
       <input type="text" id="shortInput" placeholder="Short Name" maxlength="7" onkeyup="if(event.key==='Enter') addStock()" />
       <button class="add-btn" onclick="addStock()">Add</button>
     </div>
@@ -100,52 +100,85 @@
   <div class="list" id="watchlistContainer"></div>
 
   <div class="status-bar">
-    <span>⚡ Personal Cloud Feed</span>
-    <span id="lastTick">5s Auto-Refresh</span>
+    <span id="dbStatus">Loading NSE Master...</span>
+    <span id="lastTick">5s Live Feed</span>
   </div>
 </div>
 
 <script>
-  // YAHAN APNA GOOGLE APPS SCRIPT WEB APP URL PASTE KAREIN:
-  const API_URL = "https://script.google.com/macros/s/AKfycbxnsQNVUieUruECG0urScpceBbenyqxYKV3KF06LmCoXI5-mtw6mr_Q8y9hns2E1x37/exec";
-
-  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v5')) || [
+  let stocks = JSON.parse(localStorage.getItem('pin_stocks_tv_v1')) || [
     { sym: 'DMART', short: 'DMART' },
     { sym: 'PNCINFRA', short: 'PNC' },
     { sym: 'ENTERO', short: 'ENTERO' }
   ];
   let livePrices = {};
   let pipWin = null;
-  let searchTimer = null;
+  let allNseStocks = []; // Saare NSE stocks yahan store honge
 
   function saveStocks() {
-    localStorage.setItem('pin_stocks_v5', JSON.stringify(stocks));
+    localStorage.setItem('pin_stocks_tv_v1', JSON.stringify(stocks));
   }
 
-  function searchStocks(query) {
-    clearTimeout(searchTimer);
+  // 1. TradingView Direct India Scanner API (0 Proxy, 0 Delay, Saare NSE Stocks ek saath!)
+  async function loadAllNseFromTV() {
+    const cached = localStorage.getItem('tv_nse_master_v1');
+    if (cached) {
+      allNseStocks = JSON.parse(cached);
+      document.getElementById('dbStatus').textContent = `✓ ${allNseStocks.length} NSE Stocks Ready`;
+    }
+
+    try {
+      const res = await fetch('https://scanner.tradingview.com/india/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          filter: [{ left: "exchange", operation: "equal", right: "NSE" }],
+          options: { lang: "en" },
+          symbols: { query: { types: ["stock"] } },
+          columns: ["name", "description", "close", "change"],
+          range: [0, 3500]
+        })
+      });
+      const json = await res.json();
+      if (json && json.data) {
+        allNseStocks = json.data.map(row => ({
+          sym: row.d[0],
+          name: row.d[1] || row.d[0]
+        }));
+        localStorage.setItem('tv_nse_master_v1', JSON.stringify(allNseStocks));
+        document.getElementById('dbStatus').textContent = `✓ ${allNseStocks.length} NSE Stocks Ready`;
+      }
+    } catch (e) {
+      document.getElementById('dbStatus').textContent = 'Direct Symbol Mode';
+    }
+  }
+
+  // 2. 0.00 Second Instant Local Search (Company naam ya NSE symbol dono se)
+  function instantSearch(query) {
     const sugBox = document.getElementById('sugBox');
-    if (query.trim().length < 2) {
+    const q = query.trim().toUpperCase();
+    if (q.length < 2 || allNseStocks.length === 0) {
       sugBox.style.display = 'none';
       return;
     }
-    searchTimer = setTimeout(async () => {
-      try {
-        const res = await fetch(`${API_URL}?action=search&q=${encodeURIComponent(query)}`);
-        const data = await res.json();
-        const nse = (data.quotes || []).filter(q => q.symbol && q.symbol.endsWith('.NS'));
-        if (!nse.length) { sugBox.style.display = 'none'; return; }
-        sugBox.innerHTML = nse.map(q => {
-          const sym = q.symbol.replace('.NS', '');
-          const name = (q.shortname || q.longname || sym).replace(/'/g, "");
-          return `<div class="sug-item" onclick="selectStock('${sym}')">
-            <span class="sug-sym">${sym}</span>
-            <span class="sug-name">${name}</span>
-          </div>`;
-        }).join('');
-        sugBox.style.display = 'block';
-      } catch (e) {}
-    }, 200);
+
+    const matches = allNseStocks
+      .filter(s => s.sym.includes(q) || s.name.toUpperCase().includes(q))
+      .sort((a, b) => (a.sym.startsWith(q) ? -1 : 1))
+      .slice(0, 12);
+
+    if (!matches.length) {
+      sugBox.style.display = 'none';
+      return;
+    }
+
+    sugBox.innerHTML = matches.map(m => `
+      <div class="sug-item" onclick="selectStock('${m.sym}')">
+        <span class="sug-sym">${m.sym}</span>
+        <span class="sug-name">${m.name}</span>
+      </div>
+    `).join('');
+    sugBox.style.display = 'block';
   }
 
   function selectStock(sym) {
@@ -169,7 +202,7 @@
       shortEl.value = '';
       document.getElementById('sugBox').style.display = 'none';
       renderAll();
-      refreshAll();
+      refreshPrices();
     }
   }
 
@@ -179,16 +212,33 @@
     renderAll();
   }
 
-  async function refreshAll() {
-    if (!stocks.length || API_URL === "YOUR_GOOGLE_SCRIPT_URL") return;
+  // 3. Direct Live Price Fetch (Saare watchlist stocks ek hi 0.2s call me!)
+  async function refreshPrices() {
+    if (!stocks.length) return;
     try {
-      const symsParam = stocks.map(s => s.sym).join(',');
-      const res = await fetch(`${API_URL}?action=price&syms=${encodeURIComponent(symsParam)}`);
-      const data = await res.json();
-      Object.assign(livePrices, data);
-      const now = new Date().toLocaleTimeString('en-IN', { hour12: false });
-      document.getElementById('lastTick').textContent = `Updated: ${now}`;
-      renderAll();
+      const tickers = stocks.map(s => `NSE:${s.sym}`);
+      const res = await fetch('https://scanner.tradingview.com/india/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          symbols: { tickers: tickers },
+          columns: ["name", "close", "change"]
+        })
+      });
+      const json = await res.json();
+      if (json && json.data) {
+        json.data.forEach(row => {
+          const sym = row.d[0];
+          const price = row.d[1];
+          const pct = row.d[2];
+          if (price !== null) {
+            livePrices[sym] = { price, pct };
+          }
+        });
+        const now = new Date().toLocaleTimeString('en-IN', { hour12: false });
+        document.getElementById('lastTick').textContent = `Updated: ${now}`;
+        renderAll();
+      }
     } catch (e) {}
   }
 
@@ -279,8 +329,9 @@
     }
   });
 
-  refreshAll();
-  setInterval(refreshAll, 5000);
+  loadAllNseFromTV();
+  refreshPrices();
+  setInterval(refreshPrices, 5000);
 </script>
 </body>
 </html>
