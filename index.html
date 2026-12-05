@@ -12,9 +12,10 @@
       display: flex; justify-content: center;
     }
     .card {
-      width: 100%; max-width: 440px;
+      width: 100%; max-width: 460px;
       background: #1e293b; padding: 20px;
       border-radius: 16px; box-shadow: 0 12px 30px rgba(0,0,0,0.5);
+      position: relative;
     }
     .header {
       display: flex; justify-content: space-between; align-items: center;
@@ -27,17 +28,32 @@
       cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(34,197,94,0.3);
     }
     .pin-btn:hover { background: #4ade80; }
-    .add-row { display: flex; gap: 6px; margin-bottom: 14px; }
+    .search-wrapper { position: relative; margin-bottom: 14px; }
+    .add-row { display: flex; gap: 6px; }
     input {
-      padding: 9px 10px; border-radius: 8px; border: 1px solid #334155;
+      padding: 10px 12px; border-radius: 8px; border: 1px solid #334155;
       background: #0f172a; color: #fff; outline: none; font-size: 13px;
     }
-    #symInput { flex: 2; }
+    #symInput { flex: 2.2; }
     #shortInput { flex: 1; }
     .add-btn {
       background: #3b82f6; color: #fff; border: none;
       padding: 0 14px; border-radius: 8px; font-weight: 700; cursor: pointer;
     }
+    .suggestions {
+      position: absolute; top: 44px; left: 0; right: 0;
+      background: #0f172a; border: 1px solid #475569;
+      border-radius: 8px; max-height: 200px; overflow-y: auto;
+      z-index: 100; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.6);
+    }
+    .sug-item {
+      padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #1e293b;
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px;
+    }
+    .sug-item:hover { background: #1e293b; }
+    .sug-sym { font-weight: 800; color: #38bdf8; }
+    .sug-name { color: #94a3b8; font-size: 11px; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .list { display: flex; flex-direction: column; gap: 8px; }
     .item {
       display: flex; justify-content: space-between; align-items: center;
@@ -70,33 +86,93 @@
     <button class="pin-btn" onclick="launchMiniPill()">📌 Pin Pill</button>
   </div>
 
-  <div class="add-row">
-    <input type="text" id="symInput" placeholder="NSE Symbol (e.g. RELIANCE)" onkeyup="if(event.key==='Enter') addStock()" />
-    <input type="text" id="shortInput" placeholder="Short (e.g. REL)" maxlength="6" onkeyup="if(event.key==='Enter') addStock()" />
-    <button class="add-btn" onclick="addStock()">Add</button>
+  <div class="search-wrapper">
+    <div class="add-row">
+      <input type="text" id="symInput" placeholder="Stock naam ya symbol likhein (e.g. DMART, PNC)" oninput="searchNSE(this.value)" autocomplete="off" />
+      <input type="text" id="shortInput" placeholder="Short (e.g. DMART)" maxlength="7" onkeyup="if(event.key==='Enter') addStock()" />
+      <button class="add-btn" onclick="addStock()">Add</button>
+    </div>
+    <div class="suggestions" id="sugBox"></div>
   </div>
 
   <div class="list" id="watchlistContainer"></div>
 
   <div class="hint">
-    <b>Kaise Use Karein:</b><br>
-    1. Stock ka NSE naam aur chhota Short Name daalein.<br>
-    2. <b>📌 Pin Pill</b> dabayein — ek chhota sa floating pill niklega.<br>
-    3. Us pill ko drag karke screen ke kone mein rakh dein aur is browser ko minimize kar dein!
+    <b>NSE Ke Kisi Bhi Stock Ko Add Karein:</b><br>
+    1. Search box mein stock ka naam likhein aur dropdown se select karein.<br>
+    2. <b>📌 Pin Pill</b> dabayein aur chhote pill ko screen ke kone mein drag kar dein!
   </div>
 </div>
 
 <script>
-  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v2')) || [
-    { sym: 'RELIANCE', short: 'REL' },
-    { sym: 'TATAMOTORS', short: 'TATA' },
-    { sym: 'HDFCBANK', short: 'HDFC' }
+  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v3')) || [
+    { sym: 'DMART', short: 'DMART' },
+    { sym: 'PNCINFRA', short: 'PNC' },
+    { sym: 'ENTERO', short: 'ENTERO' }
   ];
   let livePrices = {};
   let pipWin = null;
+  let searchTimer = null;
 
   function saveStocks() {
-    localStorage.setItem('pin_stocks_v2', JSON.stringify(stocks));
+    localStorage.setItem('pin_stocks_v3', JSON.stringify(stocks));
+  }
+
+  // Multi-proxy fetch helper taaki koi bhi NSE stock fail na ho
+  async function fetchWithFallback(targetUrl) {
+    const proxies = [
+      `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
+      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+      `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`
+    ];
+    for (const url of proxies) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) return await res.json();
+      } catch (e) {}
+    }
+    throw new Error("All proxies failed");
+  }
+
+  // NSE ke 4000+ stocks search karne ke liye live autocomplete
+  function searchNSE(query) {
+    clearTimeout(searchTimer);
+    const sugBox = document.getElementById('sugBox');
+    if (query.trim().length < 2) {
+      sugBox.style.display = 'none';
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      try {
+        const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=10&newsCount=0`;
+        const data = await fetchWithFallback(url);
+        const nseQuotes = (data.quotes || []).filter(q => q.symbol && q.symbol.endsWith('.NS'));
+        if (nseQuotes.length === 0) {
+          sugBox.style.display = 'none';
+          return;
+        }
+        sugBox.innerHTML = nseQuotes.map(q => {
+          const cleanSym = q.symbol.replace('.NS', '');
+          const name = (q.shortname || q.longname || cleanSym).replace(/'/g, "");
+          return `
+            <div class="sug-item" onclick="selectSuggestion('${cleanSym}')">
+              <span class="sug-sym">${cleanSym}</span>
+              <span class="sug-name">${name}</span>
+            </div>
+          `;
+        }).join('');
+        sugBox.style.display = 'block';
+      } catch (e) {
+        sugBox.style.display = 'none';
+      }
+    }, 300);
+  }
+
+  function selectSuggestion(cleanSym) {
+    document.getElementById('symInput').value = cleanSym;
+    document.getElementById('shortInput').value = cleanSym.slice(0, 6);
+    document.getElementById('sugBox').style.display = 'none';
+    addStock();
   }
 
   function addStock() {
@@ -105,12 +181,13 @@
     const sym = symEl.value.trim().toUpperCase().replace('.NS', '');
     if (!sym) return;
 
-    const shortName = shortEl.value.trim().toUpperCase() || sym.slice(0, 5);
+    const shortName = shortEl.value.trim().toUpperCase() || sym.slice(0, 6);
     if (!stocks.some(s => s.sym === sym)) {
       stocks.push({ sym, short: shortName });
       saveStocks();
       symEl.value = '';
       shortEl.value = '';
+      document.getElementById('sugBox').style.display = 'none';
       refreshAll();
     }
   }
@@ -124,12 +201,11 @@
   async function fetchStock(sym) {
     try {
       const ticker = sym.includes('-') || sym.includes('=') ? sym : `${sym}.NS`;
-      const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(`https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&range=1d`)}`;
-      const res = await fetch(proxyUrl);
-      const json = await res.json();
+      const target = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&range=1d`;
+      const json = await fetchWithFallback(target);
       const meta = json.chart.result[0].meta;
       const price = meta.regularMarketPrice;
-      const prev = meta.chartPreviousClose;
+      const prev = meta.chartPreviousClose || meta.previousClose;
       const pct = ((price - prev) / prev) * 100;
       livePrices[sym] = { price, pct };
     } catch (err) {
@@ -146,7 +222,7 @@
     const container = document.getElementById('watchlistContainer');
     container.innerHTML = stocks.map(s => {
       const data = livePrices[s.sym];
-      const pTxt = data && data.price ? `₹${data.price.toFixed(2)}` : '...';
+      const pTxt = data && data.price ? `₹${data.price.toFixed(2)}` : 'Loading...';
       const pctTxt = data && data.price ? `${data.pct >= 0 ? '+' : ''}${data.pct.toFixed(2)}%` : '';
       const cls = data && data.pct >= 0 ? 'up' : 'down';
       return `
@@ -156,7 +232,7 @@
             <span class="full-tag">${s.sym}</span>
           </div>
           <div class="item-right">
-            <div class="price-txt ${cls}">${pTxt} <small>(${pctTxt})</small></div>
+            <div class="price-txt ${cls}">${pTxt} ${pctTxt ? `<small>(${pctTxt})</small>` : ''}</div>
             <button class="del-btn" onclick="removeStock('${s.sym}')">✕</button>
           </div>
         </div>
@@ -174,7 +250,7 @@
           return `
             <div class="row">
               <span class="s-name">${s.short}</span>
-              <span class="s-price" style="color:${color}">${pTxt} <span class="s-pct">(${pctTxt})</span></span>
+              <span class="s-price" style="color:${color}">${pTxt} ${pctTxt ? `<span class="s-pct">(${pctTxt})</span>` : ''}</span>
             </div>
           `;
         }).join('');
@@ -184,13 +260,13 @@
 
   async function launchMiniPill() {
     if (!('documentPictureInPicture' in window)) {
-      alert("Chrome ya Edge browser ka latest version use karein.");
+      alert("Chrome, Edge ya Brave browser ka latest version use karein.");
       return;
     }
 
     const pillHeight = Math.max(48, stocks.length * 24 + 22);
     pipWin = await window.documentPictureInPicture.requestWindow({
-      width: 175,
+      width: 185,
       height: pillHeight
     });
 
@@ -224,6 +300,12 @@
     `;
     renderAll();
   }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.search-wrapper')) {
+      document.getElementById('sugBox').style.display = 'none';
+    }
+  });
 
   refreshAll();
   setInterval(refreshAll, 8000);
