@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stock Live Pin Pill</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body {
+      margin: 0; padding: 20px;
+      background: #0b1120; color: #f8fafc;
+      display: flex; justify-content: center;
+    }
+    .card {
+      width: 100%; max-width: 440px;
+      background: #1e293b; padding: 20px;
+      border-radius: 16px; box-shadow: 0 12px 30px rgba(0,0,0,0.5);
+    }
+    .header {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 16px;
+    }
+    .header h2 { margin: 0; font-size: 17px; }
+    .pin-btn {
+      background: #22c55e; color: #052e16; border: none;
+      padding: 8px 16px; border-radius: 999px; font-weight: 800;
+      cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(34,197,94,0.3);
+    }
+    .pin-btn:hover { background: #4ade80; }
+    .add-row { display: flex; gap: 6px; margin-bottom: 14px; }
+    input {
+      padding: 9px 10px; border-radius: 8px; border: 1px solid #334155;
+      background: #0f172a; color: #fff; outline: none; font-size: 13px;
+    }
+    #symInput { flex: 2; }
+    #shortInput { flex: 1; }
+    .add-btn {
+      background: #3b82f6; color: #fff; border: none;
+      padding: 0 14px; border-radius: 8px; font-weight: 700; cursor: pointer;
+    }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .item {
+      display: flex; justify-content: space-between; align-items: center;
+      background: #0f172a; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid #334155;
+    }
+    .item-left { display: flex; flex-direction: column; }
+    .short-tag { font-weight: 800; font-size: 14px; color: #f8fafc; }
+    .full-tag { font-size: 11px; color: #64748b; }
+    .item-right { display: flex; align-items: center; gap: 10px; }
+    .price-txt { font-weight: 700; font-size: 14px; text-align: right; }
+    .up { color: #22c55e; }
+    .down { color: #ef4444; }
+    .del-btn {
+      background: none; border: none; color: #64748b;
+      cursor: pointer; font-size: 15px; padding: 2px 6px;
+    }
+    .del-btn:hover { color: #ef4444; }
+    .hint {
+      margin-top: 14px; font-size: 11px; color: #94a3b8;
+      background: #0f172a; padding: 10px; border-radius: 8px; line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+
+<div class="card">
+  <div class="header">
+    <h2>📊 Watchlist Pin</h2>
+    <button class="pin-btn" onclick="launchMiniPill()">📌 Pin Pill</button>
+  </div>
+
+  <div class="add-row">
+    <input type="text" id="symInput" placeholder="NSE Symbol (e.g. RELIANCE)" onkeyup="if(event.key==='Enter') addStock()" />
+    <input type="text" id="shortInput" placeholder="Short (e.g. REL)" maxlength="6" onkeyup="if(event.key==='Enter') addStock()" />
+    <button class="add-btn" onclick="addStock()">Add</button>
+  </div>
+
+  <div class="list" id="watchlistContainer"></div>
+
+  <div class="hint">
+    <b>Kaise Use Karein:</b><br>
+    1. Stock ka NSE naam aur chhota Short Name daalein.<br>
+    2. <b>📌 Pin Pill</b> dabayein — ek chhota sa floating pill niklega.<br>
+    3. Us pill ko drag karke screen ke kone mein rakh dein aur is browser ko minimize kar dein!
+  </div>
+</div>
+
+<script>
+  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v2')) || [
+    { sym: 'RELIANCE', short: 'REL' },
+    { sym: 'TATAMOTORS', short: 'TATA' },
+    { sym: 'HDFCBANK', short: 'HDFC' }
+  ];
+  let livePrices = {};
+  let pipWin = null;
+
+  function saveStocks() {
+    localStorage.setItem('pin_stocks_v2', JSON.stringify(stocks));
+  }
+
+  function addStock() {
+    const symEl = document.getElementById('symInput');
+    const shortEl = document.getElementById('shortInput');
+    const sym = symEl.value.trim().toUpperCase().replace('.NS', '');
+    if (!sym) return;
+
+    const shortName = shortEl.value.trim().toUpperCase() || sym.slice(0, 5);
+    if (!stocks.some(s => s.sym === sym)) {
+      stocks.push({ sym, short: shortName });
+      saveStocks();
+      symEl.value = '';
+      shortEl.value = '';
+      refreshAll();
+    }
+  }
+
+  function removeStock(sym) {
+    stocks = stocks.filter(s => s.sym !== sym);
+    saveStocks();
+    renderAll();
+  }
+
+  async function fetchStock(sym) {
+    try {
+      const ticker = sym.includes('-') || sym.includes('=') ? sym : `${sym}.NS`;
+      const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(`https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&range=1d`)}`;
+      const res = await fetch(proxyUrl);
+      const json = await res.json();
+      const meta = json.chart.result[0].meta;
+      const price = meta.regularMarketPrice;
+      const prev = meta.chartPreviousClose;
+      const pct = ((price - prev) / prev) * 100;
+      livePrices[sym] = { price, pct };
+    } catch (err) {
+      if (!livePrices[sym]) livePrices[sym] = { price: null, pct: 0 };
+    }
+  }
+
+  async function refreshAll() {
+    await Promise.all(stocks.map(s => fetchStock(s.sym)));
+    renderAll();
+  }
+
+  function renderAll() {
+    const container = document.getElementById('watchlistContainer');
+    container.innerHTML = stocks.map(s => {
+      const data = livePrices[s.sym];
+      const pTxt = data && data.price ? `₹${data.price.toFixed(2)}` : '...';
+      const pctTxt = data && data.price ? `${data.pct >= 0 ? '+' : ''}${data.pct.toFixed(2)}%` : '';
+      const cls = data && data.pct >= 0 ? 'up' : 'down';
+      return `
+        <div class="item">
+          <div class="item-left">
+            <span class="short-tag">${s.short}</span>
+            <span class="full-tag">${s.sym}</span>
+          </div>
+          <div class="item-right">
+            <div class="price-txt ${cls}">${pTxt} <small>(${pctTxt})</small></div>
+            <button class="del-btn" onclick="removeStock('${s.sym}')">✕</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (pipWin && !pipWin.closed) {
+      const pillList = pipWin.document.getElementById('pillList');
+      if (pillList) {
+        pillList.innerHTML = stocks.map(s => {
+          const data = livePrices[s.sym];
+          const pTxt = data && data.price ? `${data.price.toFixed(1)}` : '...';
+          const pctTxt = data && data.price ? `${data.pct >= 0 ? '+' : ''}${data.pct.toFixed(1)}%` : '';
+          const color = data && data.pct >= 0 ? '#16a34a' : '#dc2626';
+          return `
+            <div class="row">
+              <span class="s-name">${s.short}</span>
+              <span class="s-price" style="color:${color}">${pTxt} <span class="s-pct">(${pctTxt})</span></span>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  async function launchMiniPill() {
+    if (!('documentPictureInPicture' in window)) {
+      alert("Chrome ya Edge browser ka latest version use karein.");
+      return;
+    }
+
+    const pillHeight = Math.max(48, stocks.length * 24 + 22);
+    pipWin = await window.documentPictureInPicture.requestWindow({
+      width: 175,
+      height: pillHeight
+    });
+
+    pipWin.document.body.innerHTML = `
+      <style>
+        body {
+          margin: 0; padding: 4px 8px;
+          background: #ffffff; color: #111827;
+          font-family: 'Segoe UI', system-ui, sans-serif;
+          user-select: none; overflow: hidden;
+          display: flex; flex-direction: column; justify-content: center;
+        }
+        .top-pill {
+          align-self: center;
+          background: #4caf50; color: #ffffff;
+          font-size: 9px; font-weight: 800;
+          padding: 1px 10px; border-radius: 10px;
+          margin-bottom: 3px; letter-spacing: 0.4px;
+        }
+        .row {
+          display: flex; justify-content: space-between; align-items: center;
+          font-size: 12px; font-weight: 800; line-height: 1.45;
+          border-bottom: 1px solid #f1f5f9;
+        }
+        .row:last-child { border-bottom: none; }
+        .s-name { color: #0f172a; }
+        .s-pct { font-size: 10px; font-weight: 700; }
+      </style>
+      <div class="top-pill">Live</div>
+      <div id="pillList">Loading...</div>
+    `;
+    renderAll();
+  }
+
+  refreshAll();
+  setInterval(refreshAll, 8000);
+</script>
+</body>
+</html>
