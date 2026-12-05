@@ -21,7 +21,11 @@
       display: flex; justify-content: space-between; align-items: center;
       margin-bottom: 16px;
     }
-    .header h2 { margin: 0; font-size: 17px; }
+    .header h2 { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+    .live-dot {
+      width: 8px; height: 8px; background: #22c55e; border-radius: 50%;
+      display: inline-block; box-shadow: 0 0 8px #22c55e;
+    }
     .pin-btn {
       background: #22c55e; color: #052e16; border: none;
       padding: 8px 16px; border-radius: 999px; font-weight: 800;
@@ -43,8 +47,8 @@
     .suggestions {
       position: absolute; top: 44px; left: 0; right: 0;
       background: #0f172a; border: 1px solid #475569;
-      border-radius: 8px; max-height: 200px; overflow-y: auto;
-      z-index: 100; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.6);
+      border-radius: 8px; max-height: 210px; overflow-y: auto;
+      z-index: 100; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.7);
     }
     .sug-item {
       padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #1e293b;
@@ -72,9 +76,9 @@
       cursor: pointer; font-size: 15px; padding: 2px 6px;
     }
     .del-btn:hover { color: #ef4444; }
-    .hint {
-      margin-top: 14px; font-size: 11px; color: #94a3b8;
-      background: #0f172a; padding: 10px; border-radius: 8px; line-height: 1.5;
+    .status-bar {
+      margin-top: 12px; font-size: 11px; color: #64748b;
+      display: flex; justify-content: space-between;
     }
   </style>
 </head>
@@ -82,14 +86,14 @@
 
 <div class="card">
   <div class="header">
-    <h2>📊 Watchlist Pin</h2>
+    <h2><span class="live-dot" id="pulseDot"></span> Watchlist Pin</h2>
     <button class="pin-btn" onclick="launchMiniPill()">📌 Pin Pill</button>
   </div>
 
   <div class="search-wrapper">
     <div class="add-row">
-      <input type="text" id="symInput" placeholder="Stock naam ya symbol likhein (e.g. DMART, PNC)" oninput="searchNSE(this.value)" autocomplete="off" />
-      <input type="text" id="shortInput" placeholder="Short (e.g. DMART)" maxlength="7" onkeyup="if(event.key==='Enter') addStock()" />
+      <input type="text" id="symInput" placeholder="Stock likhein (e.g. ENTE, TATA, REL)" oninput="instantSearch(this.value)" onkeyup="if(event.key==='Enter') addStock()" autocomplete="off" />
+      <input type="text" id="shortInput" placeholder="Short Name" maxlength="7" onkeyup="if(event.key==='Enter') addStock()" />
       <button class="add-btn" onclick="addStock()">Add</button>
     </div>
     <div class="suggestions" id="sugBox"></div>
@@ -97,80 +101,106 @@
 
   <div class="list" id="watchlistContainer"></div>
 
-  <div class="hint">
-    <b>NSE Ke Kisi Bhi Stock Ko Add Karein:</b><br>
-    1. Search box mein stock ka naam likhein aur dropdown se select karein.<br>
-    2. <b>📌 Pin Pill</b> dabayein aur chhote pill ko screen ke kone mein drag kar dein!
+  <div class="status-bar">
+    <span id="dbStatus">Loading NSE list...</span>
+    <span id="lastTick">5s Auto-Refresh</span>
   </div>
 </div>
 
 <script>
-  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v3')) || [
+  let stocks = JSON.parse(localStorage.getItem('pin_stocks_v4')) || [
     { sym: 'DMART', short: 'DMART' },
     { sym: 'PNCINFRA', short: 'PNC' },
     { sym: 'ENTERO', short: 'ENTERO' }
   ];
   let livePrices = {};
   let pipWin = null;
-  let searchTimer = null;
+  let nseDirectory = []; // Instant local search ke liye
 
   function saveStocks() {
-    localStorage.setItem('pin_stocks_v3', JSON.stringify(stocks));
+    localStorage.setItem('pin_stocks_v4', JSON.stringify(stocks));
   }
 
-  // Multi-proxy fetch helper taaki koi bhi NSE stock fail na ho
-  async function fetchWithFallback(targetUrl) {
-    const proxies = [
-      `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
-      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-      `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`
+  // Parallel Proxy Race: Jo proxy sabse pehle (0.4s me) jawab dega uska data lega
+  async function fastFetchJson(targetUrl) {
+    const bustUrl = targetUrl + (targetUrl.includes('?') ? '&' : '?') + `_t=${Date.now()}`;
+    const urls = [
+      `https://api.allorigins.win/raw?url=${encodeURIComponent(bustUrl)}`,
+      `https://corsproxy.io/?${encodeURIComponent(bustUrl)}`,
+      `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(bustUrl)}`
     ];
-    for (const url of proxies) {
-      try {
-        const res = await fetch(url);
-        if (res.ok) return await res.json();
-      } catch (e) {}
-    }
-    throw new Error("All proxies failed");
+    return Promise.any(
+      urls.map(u => fetch(u).then(r => {
+        if (!r.ok) throw new Error('Bad status');
+        return r.json();
+      }))
+    );
   }
 
-  // NSE ke 4000+ stocks search karne ke liye live autocomplete
-  function searchNSE(query) {
-    clearTimeout(searchTimer);
+  // Page khulte hi NSE ke saare 2000+ stocks ki master list download kar lega (0ms search ke liye)
+  async function loadNseMasterList() {
+    const cached = localStorage.getItem('nse_master_cache');
+    if (cached) {
+      nseDirectory = JSON.parse(cached);
+      document.getElementById('dbStatus').textContent = `✓ ${nseDirectory.length} NSE Stocks Ready`;
+    }
+    try {
+      const csvUrl = 'https://archives.nseindia.com/content/equities/EQUITY_L.csv';
+      const proxyCsv = `https://api.allorigins.win/raw?url=${encodeURIComponent(csvUrl)}`;
+      const res = await fetch(proxyCsv);
+      const text = await res.text();
+      const lines = text.split('\n').slice(1);
+      const parsed = [];
+      for (const line of lines) {
+        const cols = line.split(',');
+        if (cols.length >= 2 && cols[0].trim()) {
+          parsed.push({ sym: cols[0].trim(), name: cols[1].replace(/"/g, '').trim() });
+        }
+      }
+      if (parsed.length > 500) {
+        nseDirectory = parsed;
+        localStorage.setItem('nse_master_cache', JSON.stringify(parsed));
+        document.getElementById('dbStatus').textContent = `✓ ${parsed.length} NSE Stocks Ready`;
+      }
+    } catch (e) {
+      if (nseDirectory.length === 0) {
+        document.getElementById('dbStatus').textContent = 'Direct Symbol Mode Ready';
+      }
+    }
+  }
+
+  // 0.01 Second Instant Search (Bina kisi internet wait ke!)
+  function instantSearch(query) {
     const sugBox = document.getElementById('sugBox');
-    if (query.trim().length < 2) {
+    const q = query.trim().toUpperCase();
+    if (q.length < 2) {
       sugBox.style.display = 'none';
       return;
     }
-    searchTimer = setTimeout(async () => {
-      try {
-        const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=10&newsCount=0`;
-        const data = await fetchWithFallback(url);
-        const nseQuotes = (data.quotes || []).filter(q => q.symbol && q.symbol.endsWith('.NS'));
-        if (nseQuotes.length === 0) {
-          sugBox.style.display = 'none';
-          return;
-        }
-        sugBox.innerHTML = nseQuotes.map(q => {
-          const cleanSym = q.symbol.replace('.NS', '');
-          const name = (q.shortname || q.longname || cleanSym).replace(/'/g, "");
-          return `
-            <div class="sug-item" onclick="selectSuggestion('${cleanSym}')">
-              <span class="sug-sym">${cleanSym}</span>
-              <span class="sug-name">${name}</span>
-            </div>
-          `;
-        }).join('');
+
+    if (nseDirectory.length > 0) {
+      const matches = nseDirectory
+        .filter(item => item.sym.startsWith(q) || item.sym.includes(q) || item.name.toUpperCase().includes(q))
+        .sort((a, b) => (a.sym.startsWith(q) ? -1 : 1))
+        .slice(0, 12);
+
+      if (matches.length > 0) {
+        sugBox.innerHTML = matches.map(m => `
+          <div class="sug-item" onclick="selectStock('${m.sym}')">
+            <span class="sug-sym">${m.sym}</span>
+            <span class="sug-name">${m.name}</span>
+          </div>
+        `).join('');
         sugBox.style.display = 'block';
-      } catch (e) {
-        sugBox.style.display = 'none';
+        return;
       }
-    }, 300);
+    }
+    sugBox.style.display = 'none';
   }
 
-  function selectSuggestion(cleanSym) {
-    document.getElementById('symInput').value = cleanSym;
-    document.getElementById('shortInput').value = cleanSym.slice(0, 6);
+  function selectStock(sym) {
+    document.getElementById('symInput').value = sym;
+    document.getElementById('shortInput').value = sym.slice(0, 6);
     document.getElementById('sugBox').style.display = 'none';
     addStock();
   }
@@ -188,7 +218,8 @@
       symEl.value = '';
       shortEl.value = '';
       document.getElementById('sugBox').style.display = 'none';
-      refreshAll();
+      renderAll(); // Turant list me dikhaye
+      fetchStock(sym).then(renderAll); // Sirf naye stock ka price turant laye
     }
   }
 
@@ -202,7 +233,7 @@
     try {
       const ticker = sym.includes('-') || sym.includes('=') ? sym : `${sym}.NS`;
       const target = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1m&range=1d`;
-      const json = await fetchWithFallback(target);
+      const json = await fastFetchJson(target);
       const meta = json.chart.result[0].meta;
       const price = meta.regularMarketPrice;
       const prev = meta.chartPreviousClose || meta.previousClose;
@@ -214,7 +245,12 @@
   }
 
   async function refreshAll() {
+    const dot = document.getElementById('pulseDot');
+    if (dot) dot.style.opacity = '0.3';
     await Promise.all(stocks.map(s => fetchStock(s.sym)));
+    if (dot) dot.style.opacity = '1';
+    const now = new Date().toLocaleTimeString('en-IN', { hour12: false });
+    document.getElementById('lastTick').textContent = `Updated: ${now}`;
     renderAll();
   }
 
@@ -222,7 +258,7 @@
     const container = document.getElementById('watchlistContainer');
     container.innerHTML = stocks.map(s => {
       const data = livePrices[s.sym];
-      const pTxt = data && data.price ? `₹${data.price.toFixed(2)}` : 'Loading...';
+      const pTxt = data && data.price ? `₹${data.price.toFixed(2)}` : 'Fetching...';
       const pctTxt = data && data.price ? `${data.pct >= 0 ? '+' : ''}${data.pct.toFixed(2)}%` : '';
       const cls = data && data.pct >= 0 ? 'up' : 'down';
       return `
@@ -263,13 +299,11 @@
       alert("Chrome, Edge ya Brave browser ka latest version use karein.");
       return;
     }
-
     const pillHeight = Math.max(48, stocks.length * 24 + 22);
     pipWin = await window.documentPictureInPicture.requestWindow({
       width: 185,
       height: pillHeight
     });
-
     pipWin.document.body.innerHTML = `
       <style>
         body {
@@ -307,8 +341,9 @@
     }
   });
 
+  loadNseMasterList();
   refreshAll();
-  setInterval(refreshAll, 8000);
+  setInterval(refreshAll, 5000); // Har 5 second me live refresh
 </script>
 </body>
 </html>
